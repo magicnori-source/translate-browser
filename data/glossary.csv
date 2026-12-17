@@ -170,6 +170,7 @@ SOP,標準業務手順書,臨床試験一般,standard operating procedure
 GCP,GCP（医薬品の臨床試験の実施の基準）,臨床試験一般,good clinical practice
 PD log,逸脱の記録（プロトコル逸脱ログ）,臨床試験一般,protocol deviation log
 unblinded,非盲検の,臨床試験一般,unblinded staff＝非盲検担当者
+blinded,盲検下の,臨床試験一般,バイアスとは訳さない
 inspection readiness,査察対応の準備,臨床試験一般,
 chain of custody,治験薬の受領から使用までの管理記録,臨床試験一般,
 drug accountability,治験薬の数量管理,臨床試験一般,IP accountability も同じ

@@ -280,6 +280,8 @@ function handle(events) {
   for (const e of events) {
     switch (e.type) {
       case 'interim':
+        // 話している途中の英語は表示と速報の分だけ置き換える（区切りには生の文字列が残り、文になったときに1回だけ置き換える）
+        if (e.text) e.text = correct(e.text);
         hasInterim = !!e.text;
         setLiveSource(e.text); // 話している途中の英語は、訳を待たずにそのまま出す
         if (!e.text) { view.setFlash(''); break; }
@@ -390,7 +392,7 @@ async function start() {
     // （0.2秒おきの確認の合間に無音が終わっても、区切りを見逃さないように）
     // 聞き違いの置き換え：話している途中の英語（表示用）はすぐに、確定した文は文にまとまった時点で1回だけ行う
     // （確定分にも掛けると2回掛かり、「zorb => ZORB study」のような規則で語が重複するため）
-    source.on('interim', t => { const now = clockNow(); handle([...segmenter.tick(now), ...segmenter.interim(correct(t), now)]); });
+    source.on('interim', t => { const now = clockNow(); handle([...segmenter.tick(now), ...segmenter.interim(t, now)]); });
     source.on('final', t => { const now = clockNow(); handle([...segmenter.tick(now), ...segmenter.final(t, now)]); });
     lastRecError = '';
     source.on('state', ({ kind: k, message }) => {
