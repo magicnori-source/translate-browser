@@ -137,3 +137,62 @@ test('英語ばかりなら ok:false', () => {
   assert.equal(r.ok, false);
   assert.equal(r.reason, 'not-japanese');
 });
+
+test('応答句＋「以下に〜を示します。」の前置きを応答句ごと除去する', () => {
+  const ref = { src: 'We hit our primary endpoint.', ja: '私たちは主要評価項目を達成しました。' };
+  for (const raw of [
+    'はい、承知いたしました。以下に訳文を示します。 主要評価項目を達成しました。',
+    'はい、承知いたしました。以下に日本語の字幕を示します。 主要評価項目を達成しました。',
+    '承知しました。以下が訳です。主要評価項目を達成しました。',
+    'かしこまりました。以下は日本語訳です：主要評価項目を達成しました。',
+    'わかりました。以下は翻訳です:\n主要評価項目を達成しました。',
+    'はい、以下が訳文です。主要評価項目を達成しました。',
+    '了解しました。訳文：主要評価項目を達成しました。',
+    '以下は字幕です。主要評価項目を達成しました。',
+  ]) {
+    const r = cleanRefineOutput(raw, ref);
+    assert.equal(r.ok, true, raw);
+    assert.equal(r.text, '主要評価項目を達成しました。', raw);
+  }
+});
+
+test('実際に漏れた前置きを除去し、訳そのものの「はい」は残す', () => {
+  const r1 = cleanRefineOutput(
+    'はい、承知いたしました。以下に訳文を示します。 はい、一般的な問題はあります。ツール内で確認できます。',
+    { src: 'Yes, there are general issues. You can check them in the tool.', ja: 'はい、一般的な問題があります。ツールで確認できます。' });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.text, 'はい、一般的な問題はあります。ツール内で確認できます。');
+  const r2 = cleanRefineOutput(
+    'はい、承知いたしました。以下に日本語の字幕を示します。 確かに、私たちの SOP の一部は更新されています。',
+    { src: 'Indeed, some of our SOPs have been updated.', ja: '確かに、私たちのSOPの一部は更新されました。' });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.text, '確かに、私たちの SOP の一部は更新されています。');
+});
+
+test('訳が「はい」「わかりました」で始まるだけなら消さない', () => {
+  for (const [raw, ref] of [
+    ['はい、大丈夫です。', { src: 'Yes, it is fine.', ja: 'はい、大丈夫です。' }],
+    ['わかりました、始めましょう。', { src: 'Okay, let us start.', ja: 'わかりました、始めましょう。' }],
+    ['承知しました。来週までに対応します。', { src: 'Understood. We will handle it by next week.', ja: '了解しました。来週までに対応します。' }],
+    ['以下の日本語資料をご覧ください。', { src: 'Please see the Japanese material below.', ja: '以下の日本語資料をご覧ください。' }],
+    ['以下は日本語のスライドです。', { src: 'Below is the Japanese slide.', ja: '以下は日本語のスライドです。' }],
+  ]) {
+    const r = cleanRefineOutput(raw, ref);
+    assert.equal(r.ok, true, raw);
+    assert.equal(r.text, raw, raw);
+  }
+});
+
+test('段落訳（20字以上）の0.35倍未満の長さなら too-short', () => {
+  const ref = { src: 'We hit it.', ja: 'あ'.repeat(20) }; // 20字 → 7字未満で不採用
+  assert.equal(cleanRefineOutput('い'.repeat(7), ref).ok, true);
+  const r = cleanRefineOutput('い'.repeat(6), ref);
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'too-short');
+  assert.equal(r.text, 'い'.repeat(6));
+});
+
+test('段落訳が20字未満、または段落訳がないときは too-short にしない', () => {
+  assert.equal(cleanRefineOutput('いい', { src: 'Good.', ja: 'あ'.repeat(19) }).ok, true);
+  assert.equal(cleanRefineOutput('いい', { src: 'x'.repeat(100), ja: '' }).ok, true);
+});

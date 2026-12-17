@@ -33,6 +33,7 @@ export function buildSummarySystemPrompt() {
     '- facts（数字・固有名詞・結論）: 出てきた数字・固有名詞・結論を箇条書きにする。なければ空の配列にする。',
     '- qa（質疑応答）: 質疑応答があったときだけ「質問 → 答え」の形でまとめる。なければ空の配列にする。',
     '- 人名・社名・製品名は英語のまま書く。',
+    '- 【用語】があれば、その訳語を使う。略語（PI, IP, IMP, TMF など）は【用語】に従い、勝手に意味を補わない。',
     '- 数字は日本語の単位に直す（1.2 million → 120万、3 billion → 30億、50 percent → 50%）。',
     `- 中身がほとんどなく、あいさつや進行の連絡だけのときは、topic を「${EMPTY_TOPIC}」とし、points・facts・qa は空の配列にする。`,
     '- 各項目の先頭に「・」や「-」は付けない。',
@@ -45,11 +46,28 @@ function oneLine(s) {
   return String(s ?? '').replace(/\s+/g, ' ').trim();
 }
 
+// 【用語】に入れる最大件数
+const MAX_TERMS = 30;
+
+// 用語集の1件を {en, ja} にそろえる。{en, ja}・{src, ja}・[en, ja] を受け付ける
+function normalizeTerm(t) {
+  if (Array.isArray(t)) return { en: oneLine(t[0]), ja: oneLine(t[1]) };
+  if (t && typeof t === 'object') return { en: oneLine(t.en ?? t.src), ja: oneLine(t.ja) };
+  return { en: '', ja: '' };
+}
+
+// 英語の語が原文に出てくるか（大文字小文字を区別せず、単語の途中では一致させない。prompt.js と同じ考え方）
+function containsTerm(src, en) {
+  const esc = en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^A-Za-z0-9])${esc}($|[^A-Za-z0-9])`, 'i').test(src);
+}
+
 /**
  * 要約のユーザー側プロンプトを作る。
  * srcText は英語の原文（講演の文字起こし）。maxChars を超えたら古い方（先頭）から削る。
+ * glossary（{en, ja} の配列）は、削ったあとの原文に出てくる語だけを【用語】の1行で入れる（最大30件）。
  */
-export function buildSummaryPrompt(srcText, { maxChars = 6000 } = {}) {
+export function buildSummaryPrompt(srcText, { maxChars = 6000, glossary = [] } = {}) {
   let src = oneLine(srcText);
   if (src.length > maxChars) {
     src = src.slice(src.length - maxChars);
@@ -57,12 +75,24 @@ export function buildSummaryPrompt(srcText, { maxChars = 6000 } = {}) {
     const sp = src.indexOf(' ');
     if (sp >= 0 && sp < src.length - 1) src = src.slice(sp + 1);
   }
-  return [
+  const seen = new Set();
+  const terms = (Array.isArray(glossary) ? glossary : [])
+    .map(normalizeTerm)
+    .filter(t => {
+      if (!t.en || !t.ja || !containsTerm(src, t.en)) return false;
+      const key = t.en.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, MAX_TERMS);
+  const out = [
     '次の英語の講演の文字起こしを、日本語で要約してください。',
     `あいさつ・お礼・進行の連絡だけで中身がほとんどない場合は、topic を「${EMPTY_TOPIC}」とし、points を空の配列にしてください。`,
-    '【原文】',
-    src,
-  ].join('\n');
+  ];
+  if (terms.length) out.push('【用語】' + terms.map(t => `${t.en}＝${t.ja}`).join('、'));
+  out.push('【原文】', src);
+  return out.join('\n');
 }
 
 // 項目の前後の空白と、先頭の箇条書き記号（・ - * • ●）を除く

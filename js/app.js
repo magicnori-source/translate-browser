@@ -8,6 +8,9 @@ import { createSpeechSource, checkLocalSpeech, installLocalSpeech } from './spee
 import { isFiller, stripFillerEdges } from './filler.js';
 import { createPlayback } from './playback.js';
 import { createView } from './view.js';
+import { BUILTIN_RULES, compileRules, applyCorrections } from './corrections.js';
+import { parseUserDict, collectHints } from './user-dict.js';
+import { parseGlossaryCsv, mergeGlossary } from './glossary.js';
 
 const $ = id => document.getElementById(id);
 
@@ -36,6 +39,36 @@ function saveSettings() {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {}
 }
 let settings = loadSettings();
+
+// ---------- 自分用の辞書（このブラウザにだけ保存。外には送らない） ----------
+const USER_DICT_KEY = 'lt-user-dict-v1';
+// 音声認識に渡す組み込みのヒント（臨床試験の一般的な用語だけ。社内の名前は入れない）
+const BUILTIN_HINTS = ['TMF', 'monitoring visit report', 'SIV', 'IMP', 'ICF', 'CRA', 'IRB', 'inspection readiness', 'protocol deviation', 'unblinded'];
+let userDictText = '';
+let userDict = parseUserDict('');
+let correctionRules = compileRules(BUILTIN_RULES);
+let baseGlossary = [];          // data/glossary.csv
+let glossary = [];              // 自分用の用語を優先して合わせたもの
+function applyUserDict(text) {
+  userDictText = String(text ?? '');
+  userDict = parseUserDict(userDictText);
+  // 自分用の置き換えを組み込みより先に並べる（同じ箇所に当たったら自分用が優先）
+  correctionRules = compileRules([...userDict.rules, ...BUILTIN_RULES]);
+  glossary = mergeGlossary(userDict.terms, baseGlossary);
+}
+try { applyUserDict(localStorage.getItem(USER_DICT_KEY) || ''); } catch { applyUserDict(''); }
+const correct = t => applyCorrections(t, correctionRules);
+async function loadGlossary() {
+  try {
+    const res = await fetch('data/glossary.csv', { cache: 'no-cache' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    baseGlossary = parseGlossaryCsv(await res.text());
+  } catch (e) {
+    console.warn('[用語集] 読み込めませんでした', e);
+    baseGlossary = [];
+  }
+  glossary = mergeGlossary(userDict.terms, baseGlossary);
+}
 const segOptions = () => ({ sentenceGapMs: settings.sentenceGapMs, paragraphGapMs: settings.paragraphGapMs, maxSentences: settings.maxSentences });
 
 // ---------- 状態 ----------
@@ -49,6 +82,7 @@ let source = null, displayStream = null;
 let running = false, starting = false, stopping = false;
 let clockNow = () => Date.now();          // 区切りの判定に使う時計（テスト再生の早送りでは速く進める）
 let tickTimer = null, clockTimer = null, sumTimer = null, startAt = 0;
+const paraLastAt = new Map();               // 段落ごとの、最後に文が入った時刻
 let lastSumIdx = 0;                         // 要約済みの段落数
 let lateRefines = 0, failedRefines = 0, refineErrorsInRow = 0;
 let hasInterim = false;                     // 話している途中の文があるか（古い速報を出さないため）
@@ -71,6 +105,7 @@ function hhmm(ms) { return new Date(ms).toTimeString().slice(0, 5); }
 const REFINE_REASON = {
   empty: 'AIの出力が空',
   'too-long': '長すぎる（段落訳の2.5倍超）',
+  'too-short': '短すぎる（段落訳の約3分の1未満。訳が途中で切れたおそれあり）',
   'not-japanese': '日本語が少なすぎる',
   error: 'エラー',
   timeout: '時間切れ（20秒以内に終わらず、段落訳のまま）',
@@ -112,7 +147,7 @@ function limited(promise, userClick, onStatus, already = () => false) {
 
 const refinerOptions = {
   getJa: id => transcript.get(id)?.ja || '',
-  getGlossary: () => [],
+  getGlossary: () => glossary,
   onReject: ({ reason, raw, src }) => addRefineLog(reason, src, raw),
 };
 
@@ -258,11 +293,15 @@ function handle(events) {
         view.ensureParagraph(transcript.get(e.paraId));
         break;
       case 'sentence': {
+        // 認識結果が途中で区切られて届くと、複数語の聞き違い（「munching」「reports」）が分かれて直らないので、
+        // 置き換えは文にまとまったところで1回だけ行う
+        e.text = correct(e.text);
         // あいづち・感嘆だけの文（Wow. Um. Okay. など）は訳さない（英語だけ残す）
         // 文頭・文末のあいづちも訳には使わない（句読点のない認識では本文とつながって届くため）
         const translateText = stripFillerEdges(e.text);
         const filler = isFiller(e.text) || !translateText;
         const version = transcript.addSentence(e.paraId, e.text, { filler, translateText });
+        paraLastAt.set(e.paraId, Date.now()); // 要約の時間帯の終わりに使う
         const p = transcript.get(e.paraId);
         view.updateParagraph(p);
         if (!filler && translator && version != null && p.srcForTranslate) queue.requestParagraph(e.paraId, p.srcForTranslate, version);
@@ -344,12 +383,14 @@ async function start() {
       source = createPlayback({ text, speed, punctuate: $('pbPunctuate').checked });
     } else {
       clockNow = () => Date.now();
-      source = createSpeechSource({ lang: $('srcLang').value, audioTrack });
+      source = createSpeechSource({ lang: $('srcLang').value, audioTrack, phrases: collectHints(userDict, BUILTIN_HINTS) });
       if (audioTrack) audioTrack.onended = () => stop();
     }
     // 音声が届いたら、まずその直前の無音で文・段落を区切るべきかを確かめる
     // （0.2秒おきの確認の合間に無音が終わっても、区切りを見逃さないように）
-    source.on('interim', t => { const now = clockNow(); handle([...segmenter.tick(now), ...segmenter.interim(t, now)]); });
+    // 聞き違いの置き換え：話している途中の英語（表示用）はすぐに、確定した文は文にまとまった時点で1回だけ行う
+    // （確定分にも掛けると2回掛かり、「zorb => ZORB study」のような規則で語が重複するため）
+    source.on('interim', t => { const now = clockNow(); handle([...segmenter.tick(now), ...segmenter.interim(correct(t), now)]); });
     source.on('final', t => { const now = clockNow(); handle([...segmenter.tick(now), ...segmenter.final(t, now)]); });
     lastRecError = '';
     source.on('state', ({ kind: k, message }) => {
@@ -432,7 +473,9 @@ async function doSummary(manual) {
     // 内蔵LLM（見出し付き）を毎回まず試す。前回失敗して簡易版になっていても、ここで準備し直す
     if (!summaryLM) await prepareSummary(!!manual);
     if (!summaryLM && !summarizer) { if (manual) toast('このPCでは要約機能が使えません'); return; }
-    const from = hhmm(part[0].startedAt), to = hhmm(Date.now());
+    // 終わりは「要約に入れた最後の段落に、最後に文が入った時刻」（作った時刻にすると、次の要約と時間帯が重なる）
+    const lastAt = Math.max(...part.map(p => paraLastAt.get(p.id) || p.startedAt));
+    const from = hhmm(part[0].startedAt), to = hhmm(lastAt);
     lastSumIdx = Math.max(lastSumIdx, closedCount);
     const sums = $('sums'); if (sums.querySelector('.empty')) sums.innerHTML = '';
     const card = document.createElement('div'); card.className = 'sum';
@@ -467,7 +510,7 @@ async function summarizeText(text) {
     queue.pauseRefine(true);
     try {
       await queue.whenRefineIdle();
-      return { text: await summaryLM.summarize(text, { signal: ctrl.signal }), simple: false };
+      return { text: await summaryLM.summarize(text, { signal: ctrl.signal, glossary }), simple: false };
     } catch (e) {
       console.warn('[要約] 内蔵LLMで作れなかったため簡易版に切り替えます', e);
       // 次の要約では内蔵LLMを準備し直す（2時間の利用中に一度壊れても、簡易版のままにしない）
@@ -505,7 +548,7 @@ $('clear').onclick = () => {
   if (running || starting) { toast('停止してからクリアしてください'); return; }
   queue.clear();
   for (const t of waitingRefine.values()) clearTimeout(t);
-  waitingRefine.clear(); translatedVersion.clear();
+  waitingRefine.clear(); translatedVersion.clear(); paraLastAt.clear();
   transcript.clear(); view.clear();
   segmenter = createSegmenter(segOptions());
   lastSumIdx = 0; lateRefines = 0; failedRefines = 0;
@@ -544,6 +587,31 @@ $('optReset').onclick = () => {
   saveSettings(); showSettings();
 };
 showSettings();
+
+// 認識言語は次回も同じものにする。変えたら、その言語のPC内認識が使えるかを確かめ直す
+try { const l = localStorage.getItem('lt-src-lang'); if (l && [...$('srcLang').options].some(o => o.value === l)) $('srcLang').value = l; } catch {}
+$('srcLang').addEventListener('change', () => {
+  try { localStorage.setItem('lt-src-lang', $('srcLang').value); } catch {}
+  if (!running && !starting) prepareSpeech(false).catch(() => {});
+});
+
+// 自分用の辞書の欄
+function showUserDictStatus() {
+  const d = userDict;
+  const parts = [`置き換え ${d.rules.length}件`, `訳語 ${d.terms.length}件`, `聞き取りのヒント ${d.hints.length}件`];
+  const errs = d.errors.map(e => e.line ? `${e.line}行目（${e.msg}）` : e.msg);
+  $('userDictStatus').textContent = parts.join('・') + (errs.length ? `／読み取れない行があります: ${errs.slice(0, 3).join('、')}${errs.length > 3 ? 'ほか' : ''}` : '');
+}
+$('userDict').value = userDictText;
+showUserDictStatus();
+$('userDictSave').onclick = () => {
+  applyUserDict($('userDict').value);
+  showUserDictStatus();
+  try { localStorage.setItem(USER_DICT_KEY, userDictText); }
+  catch { toast('このブラウザには保存できませんでした。辞書は、ページを閉じるまでの間だけ使えます', 8000); return; }
+  toast(running ? '保存しました。置き換えと訳語はすぐ反映されます。聞き取りのヒントは、いったん停止して開始し直すと反映されます' : '保存しました', running ? 8000 : 4000);
+};
+
 // テスト再生を選んだら、速さや英文を入れる欄が見えるように設定を開く
 $('source').addEventListener('change', () => { if ($('source').value === 'playback') $('settingsPanel').open = true; });
 
@@ -559,4 +627,5 @@ if ('ResizeObserver' in self) new ResizeObserver(fitFollowGap).observe($('log'))
 fitFollowGap();
 
 // ---------- 起動時 ----------
+loadGlossary();
 prepareAI(false);

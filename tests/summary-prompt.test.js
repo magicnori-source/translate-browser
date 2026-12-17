@@ -145,3 +145,50 @@ test('Summarizer 用の sharedContext に方針が入っている', () => {
   assert.match(s, /数字/);
   assert.match(s, /結論/);
 });
+
+test('システムプロンプトに【用語】と略語の扱いが入っている', () => {
+  const s = buildSummarySystemPrompt();
+  assert.match(s, /【用語】があれば、その訳語を使う/);
+  assert.match(s, /略語（PI, IP, IMP, TMF など）/);
+  assert.match(s, /勝手に意味を補わない/);
+});
+
+test('用語集は原文に出てくる語だけを【原文】の前に1行で入れる', () => {
+  const glossary = [
+    { en: 'TMF', ja: '治験マスターファイル' },
+    { en: 'PI', ja: '治験責任医師' },
+    { en: 'IMP', ja: '治験薬' },
+    { en: 'placebo', ja: 'プラセボ' },
+  ];
+  const p = buildSummaryPrompt('The pi reviewed the tmf. Shipping of the drug is on track.', { glossary });
+  const lines = p.split('\n');
+  const gi = lines.findIndex(l => l.startsWith('【用語】'));
+  assert.ok(gi >= 0);
+  assert.equal(lines[gi], '【用語】TMF＝治験マスターファイル、PI＝治験責任医師');
+  assert.equal(lines[gi + 1], '【原文】');
+  assert.equal(lines.filter(l => l.startsWith('【用語】')).length, 1);
+});
+
+test('用語は単語の途中では一致させない', () => {
+  const glossary = [{ en: 'PI', ja: '治験責任医師' }, { en: 'IP', ja: '治験薬' }];
+  // API・pipeline・ship・tip の中の PI / IP は数えない
+  assert.doesNotMatch(buildSummaryPrompt('The API pipeline will ship a tip.', { glossary }), /【用語】/);
+  assert.match(buildSummaryPrompt('Ask the PI (site) about IP.', { glossary }), /【用語】PI＝治験責任医師、IP＝治験薬/);
+});
+
+test('用語は maxChars で削ったあとの原文に出てくる語だけ', () => {
+  const src = 'The TMF was checked. ' + 'word '.repeat(200) + 'The PI agreed.';
+  const p = buildSummaryPrompt(src, { maxChars: 100, glossary: [{ en: 'TMF', ja: '治験マスターファイル' }, { en: 'PI', ja: '治験責任医師' }] });
+  assert.match(p, /【用語】PI＝治験責任医師/);
+  assert.doesNotMatch(p, /TMF/);
+});
+
+test('用語は最大30件、なければ行を出さない', () => {
+  const glossary = Array.from({ length: 40 }, (_, i) => ({ en: `term${i}`, ja: `用語${i}` }));
+  const src = glossary.map(t => t.en).join(' ');
+  const line = buildSummaryPrompt(src, { glossary }).split('\n').find(l => l.startsWith('【用語】'));
+  assert.equal(line.replace('【用語】', '').split('、').length, 30);
+  assert.doesNotMatch(buildSummaryPrompt('Hello everyone.'), /【用語】/);
+  assert.doesNotMatch(buildSummaryPrompt('Hello everyone.', { glossary: [] }), /【用語】/);
+  assert.doesNotMatch(buildSummaryPrompt('Hello everyone.', { glossary: [{ en: 'TMF', ja: '治験マスターファイル' }] }), /【用語】/);
+});

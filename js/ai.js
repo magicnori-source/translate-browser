@@ -197,9 +197,9 @@ function isAbort(e, signal) {
 }
 
 // 入力上限（inputQuota）を超えないように maxChars を下げながら要約の指示文を作る
-async function fitSummaryPrompt(session, srcText, signal) {
+async function fitSummaryPrompt(session, srcText, signal, glossary = []) {
   let maxChars = SUMMARY_MAX_CHARS;
-  let text = buildSummaryPrompt(srcText, { maxChars });
+  let text = buildSummaryPrompt(srcText, { maxChars, glossary });
   const quota = Number(session?.inputQuota);
   if (!(quota > 0) || typeof session.measureInputUsage !== 'function') return text;
   const room = quota - (Number(session.inputUsage) || 0);
@@ -215,15 +215,18 @@ async function fitSummaryPrompt(session, srcText, signal) {
     if (!(usage > room * 0.9)) return text;
     if (maxChars <= SUMMARY_MIN_CHARS) return text;
     maxChars = Math.max(SUMMARY_MIN_CHARS, Math.floor(maxChars * (room * 0.9) / usage * 0.95));
-    text = buildSummaryPrompt(srcText, { maxChars });
+    text = buildSummaryPrompt(srcText, { maxChars, glossary });
   }
   return text;
 }
 
 function makeSummaryLM() {
   return {
-    /** 英語の原文を日本語で要約する。使える要約にならなければ Error（app 側で Summarizer に切り替える） */
-    async summarize(srcText, { signal } = {}) {
+    /**
+     * 英語の原文を日本語で要約する。使える要約にならなければ Error（app 側で Summarizer に切り替える）
+     * glossary（{en, ja} の配列）は、原文に出てくる語だけが【用語】としてプロンプトに入る。
+     */
+    async summarize(srcText, { signal, glossary = [] } = {}) {
       if (signal?.aborted) throw abortError(signal);
       if (!summaryBase) throw new Error('内蔵LLMが準備されていません');
       let session = null;
@@ -232,7 +235,7 @@ function makeSummaryLM() {
       cloning.then(s => { if (abandoned) try { s?.destroy?.(); } catch {} }, noop);
       try {
         session = await raceAbort(cloning, signal);
-        const text = await fitSummaryPrompt(session, String(srcText ?? ''), signal);
+        const text = await fitSummaryPrompt(session, String(srcText ?? ''), signal, glossary);
         let raw;
         try {
           raw = await raceAbort(session.prompt(text, { signal, responseConstraint: SUMMARY_SCHEMA }), signal);

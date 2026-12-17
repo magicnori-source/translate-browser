@@ -75,6 +75,37 @@ function describeError(code) {
   }
 }
 
+// 単語ヒント（contextual biasing）。Chrome 140 以降、PC内の認識（processLocally）のときだけ使える
+const MAX_PHRASES = 100;       // ヒントは最大この件数まで
+const MAX_PHRASE_LENGTH = 100; // 1件あたりの最大文字数（超えたものは除く）
+const PHRASE_BOOST = 3.0;      // ヒントの効かせ具合（0〜10 程度。省略時の既定は 1.0）
+const PHRASES_UNSUPPORTED_MESSAGE = 'このPCでは聞き取りのヒントが使えないため、ヒントなしで聞き取りを続けます';
+
+// ヒントの文字列を整える：前後の空白を取り、空・重複・長すぎるものを除き、最大件数まで
+export function normalizePhrases(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const p = item.trim();
+    if (!p || p.length > MAX_PHRASE_LENGTH || seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+    if (out.length >= MAX_PHRASES) break;
+  }
+  return out;
+}
+
+// 単語ヒントの仕組み（SpeechRecognitionPhrase と phrases）があるか
+function getPhraseCtor(SR) {
+  const g = typeof self !== 'undefined' ? self : globalThis;
+  const P = g.SpeechRecognitionPhrase;
+  if (typeof P !== 'function') return null;
+  if (!SR || !SR.prototype || !('phrases' in SR.prototype)) return null;
+  return P;
+}
+
 const MAX_ERRORS_IN_ROW = 3;   // エラーがこの回数続いたら止める
 const MAX_QUICK_ENDS = 5;      // 何も聞き取らずにすぐ終わる状態がこの回数続いたら止める
 const QUICK_END_MS = 1000;
@@ -85,9 +116,10 @@ const MAX_DELAY_MS = 4000;
  * @param {object} opts
  * @param {string} opts.lang 認識する言語（例 'en-US'）
  * @param {MediaStreamTrack|null} [opts.audioTrack] 画面・タブ音声のトラック。なければマイク
+ * @param {string[]} [opts.phrases] 単語ヒント（固有名詞など）。start の時点の内容で固定する
  * 認識は必ずPC内（processLocally = true）で行う。クラウド認識に切り替える道は持たない。
  */
-export function createSpeechSource({ lang, audioTrack = null } = {}) {
+export function createSpeechSource({ lang, audioTrack = null, phrases = [] } = {}) {
   const handlers = { interim: [], final: [], state: [], end: [] };
   let running = false;
   let rec = null;
@@ -96,6 +128,9 @@ export function createSpeechSource({ lang, audioTrack = null } = {}) {
   let errorsInRow = 0;    // 聞き取れないまま続いたエラーの数
   let quickEnds = 0;      // 何も聞き取らずにすぐ終わった回数（続けて）
   let lastError = '';
+  let activePhrases = [];     // start の時点で固定したヒント
+  let phrasesDisabled = false; // このPCではヒントが使えないと分かったら true（このソースでは以後使わない）
+  let hintsOn = false;        // 今のインスタンスでヒントを設定できたか
 
   function emit(name, arg) {
     for (const fn of handlers[name].slice()) {
@@ -111,6 +146,20 @@ export function createSpeechSource({ lang, audioTrack = null } = {}) {
     const r = new SR();
     r.lang = lang; r.continuous = true; r.interimResults = true;
     r.processLocally = true; // PC内だけで認識する（外部に送らない）
+    hintsOn = false;
+    if (activePhrases.length && !phrasesDisabled) {
+      const Phrase = getPhraseCtor(SR);
+      if (Phrase) {
+        try {
+          r.phrases = activePhrases.map(p => new Phrase(p, PHRASE_BOOST));
+          hintsOn = true;
+        } catch (e) {
+          console.warn('[音声認識] 単語ヒントを設定できなかったため、ヒントなしで続けます', e);
+          phrasesDisabled = true; // 再開のたびに試し直さない
+          try { r.phrases = []; } catch (e2) { /* 無視 */ }
+        }
+      }
+    }
     let startedAt = Date.now();
     let heard = false;
     r.onstart = () => { startedAt = Date.now(); };
@@ -128,6 +177,15 @@ export function createSpeechSource({ lang, audioTrack = null } = {}) {
     r.onerror = e => {
       if (myGen !== gen || !running) return;
       if (e.error === 'no-speech' || e.error === 'aborted') return; // 無音などは普通に再開する
+      if (e.error === 'phrases-not-supported') {
+        // ヒントだけが使えない。エラーには数えず、次の再開からヒントなしで作り直す
+        hintsOn = false;
+        if (!phrasesDisabled) {
+          phrasesDisabled = true;
+          emit('state', { kind: 'warn', message: PHRASES_UNSUPPORTED_MESSAGE });
+        }
+        return;
+      }
       const { fatal, message } = describeError(e.error);
       if (fatal) { fail(message); return; }
       lastError = e.error;
@@ -163,7 +221,10 @@ export function createSpeechSource({ lang, audioTrack = null } = {}) {
     try {
       rec = newRecognition(SR, myGen);
       if (audioTrack) rec.start(audioTrack); else rec.start();
-      emit('state', { kind: 'ok', message: audioTrack ? '取り込み中（画面・タブ音声）' : '取り込み中（マイク）' });
+      const via = audioTrack ? '画面・タブ音声' : 'マイク';
+      // ヒントを頼まれたのに使えない場合は、そのことを表示に残す
+      const noHint = activePhrases.length && !hintsOn ? '・聞き取りのヒントなし' : '';
+      emit('state', { kind: 'ok', message: `取り込み中（${via}${noHint}）` });
     } catch (e) {
       // 例外で始められないときは自動再開しない
       const detail = e && e.message ? e.message : String(e);
@@ -198,9 +259,12 @@ export function createSpeechSource({ lang, audioTrack = null } = {}) {
         return;
       }
       errorsInRow = 0; quickEnds = 0; lastError = '';
+      activePhrases = normalizePhrases(phrases); // この時点の内容で固定する
       running = true;
       startRecognition();
     },
+    // 今の認識インスタンスで単語ヒントを使っているか
+    hintsActive() { return running && hintsOn; },
     // 止める。止めたあとは自動再開しない
     stop() {
       if (!running) return;

@@ -52,6 +52,18 @@
     <button id="optReset" type="button">初期値に戻す</button>
     <span class="hint">※1000ミリ秒＝1秒</span>
   </div>
+  <div class="settings-body" id="userDictPanel">
+    <b>自分用の辞書（このPCのブラウザにだけ保存し、外には送りません）</b>
+    <label class="wide">1行に1つずつ書きます。書き方は次の4通りです。<br>
+      ・「聞き違い =&gt; 正しい語」… 聞き取りの誤りを置き換えます<br>
+      ・「英語 = 日本語」… 訳し方を指定します（訳語）<br>
+      ・# で始まる行 … メモ（使われません）<br>
+      ・それ以外の行 … 聞き取りのヒントになります（人名・製品名など）
+      <textarea id="userDict" rows="6" spellcheck="false" placeholder="# 例（名前は架空です）&#10;zorba study =&gt; ZORBA study&#10;ZORBA = ZORBA（化合物の名前）&#10;Quillan"></textarea>
+    </label>
+    <button id="userDictSave" type="button">辞書を保存</button>
+    <span class="hint" id="userDictStatus"></span>
+  </div>
   <div class="settings-body" id="playbackPanel">
     <b>テスト再生</b>
     <label>速さ

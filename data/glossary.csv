@@ -147,3 +147,31 @@ drug lag,ドラッグ・ラグ,薬事・承認申請,
 drug loss,ドラッグ・ロス,薬事・承認申請,
 health technology assessment,医療技術評価,薬事・承認申請,HTA
 pre-submission meeting,事前相談,薬事・承認申請,
+PI,治験責任医師,臨床試験一般,principal investigator。会社名ではない
+IP,治験薬,臨床試験一般,investigational product。知的財産の意味ではない
+investigational product,治験薬,臨床試験一般,IP
+IMP,治験薬,臨床試験一般,investigational medicinal product
+investigational medicinal product,治験薬,臨床試験一般,IMP
+TMF,TMF（治験関連文書の保管ファイル）,臨床試験一般,trial master file
+monitoring visit report,モニタリング訪問報告書,臨床試験一般,MVR
+MVR,モニタリング訪問報告書,臨床試験一般,monitoring visit report
+monitoring report,モニタリング報告書,臨床試験一般,
+monitoring visit,モニタリング訪問,臨床試験一般,
+co-monitoring visit,同行モニタリング訪問,臨床試験一般,
+site initiation visit,施設開始訪問（SIV）,臨床試験一般,SIV
+SIV,施設開始訪問,臨床試験一般,site initiation visit
+informed consent form,同意説明文書,臨床試験一般,ICF
+ICF,同意説明文書,臨床試験一般,informed consent form
+clinical research associate,臨床開発モニター（CRA）,臨床試験一般,CRA
+CRA,臨床開発モニター,臨床試験一般,clinical research associate
+IRB,治験審査委員会,臨床試験一般,institutional review board
+standard operating procedure,標準業務手順書（SOP）,臨床試験一般,SOP
+SOP,標準業務手順書,臨床試験一般,standard operating procedure
+GCP,GCP（医薬品の臨床試験の実施の基準）,臨床試験一般,good clinical practice
+PD log,逸脱の記録（プロトコル逸脱ログ）,臨床試験一般,protocol deviation log
+unblinded,非盲検の,臨床試験一般,unblinded staff＝非盲検担当者
+inspection readiness,査察対応の準備,臨床試験一般,
+chain of custody,治験薬の受領から使用までの管理記録,臨床試験一般,
+drug accountability,治験薬の数量管理,臨床試験一般,IP accountability も同じ
+temperature log,温度記録,臨床試験一般,
+essential documents,必須文書,臨床試験一般,

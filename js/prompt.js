@@ -72,8 +72,24 @@ export function buildRefinePrompt({ target, context = [], glossary = [], maxCont
 }
 
 // 前置きとして消す言い回し（行頭）
-// 例: 「以下が訳です。」「以下は日本語訳です：」「訳：」「日本語訳:」「【訳】」「Here is the translation:」
-const PREFACE_RE = /^(?:以下[^\n。：:]{0,20}?(?:訳|翻訳)[^\n。：:]{0,10}?[。：:]|(?:日本語)?(?:訳文|訳|翻訳|字幕)(?:結果)?\s*[：:]|【(?:訳|訳文|翻訳|日本語訳)】|(?:here\s+is\s+the\s+)?(?:japanese\s+)?translation\s*:|japanese\s*:)\s*/i;
+// 例: 「以下が訳です。」「以下は日本語訳です：」「以下に日本語の字幕を示します。」「訳：」「日本語訳:」「【訳】」「Here is the translation:」
+// 前置きの直前にある応答句（「はい、承知いたしました。」「かしこまりました。」など）も一緒に消す。
+// 応答句だけのとき（「はい、大丈夫です。」「わかりました、始めましょう。」など訳そのもの）は消さない。
+const ACK_PART = '(?:(?:はい|ええ)[、,。！!]?\\s*)?'
+  + '(?:(?:承知(?:いたし|し)ました|かしこまりました|[わ分]かりました|了解(?:いたし|し)ました|了解です)[。、！!,]?\\s*)?';
+const PREFACE_PART = '(?:'
+  // 「以下が訳です。」「以下は日本語訳です：」（訳・翻訳を含むもの）
+  + '以下[^\\n。：:]{0,20}?(?:訳|翻訳)[^\\n。：:]{0,10}?[。：:]'
+  // 「以下に日本語の字幕を示します。」「以下は日本語です：」（字幕・日本語を含むものは、前置きらしい言い切りの形まで合うときだけ。
+  // 「以下は日本語のスライドです。」のような本文を消さないよう、「です」で終わるのは字幕のときだけにする）
+  + '|以下[^\\n。：:]{0,20}?(?:字幕|日本語)[^\\n。：:]{0,15}?(?:[：:]|を(?:示し|記載し|出力し|書き)ます[。：:])'
+  + '|以下[^\\n。：:]{0,20}?字幕[^\\n。：:]{0,10}?(?:です|になります|となります)[。：:]'
+  + '|(?:日本語)?(?:訳文|訳|翻訳|字幕)(?:結果)?\\s*[：:]'
+  + '|【(?:訳|訳文|翻訳|日本語訳)】'
+  + '|(?:here\\s+is\\s+the\\s+)?(?:japanese\\s+)?translation\\s*:'
+  + '|japanese\\s*:'
+  + ')';
+const PREFACE_RE = new RegExp(`^${ACK_PART}${PREFACE_PART}\\s*`, 'i');
 // 原文の行（「英:」「English:」「原文:」）
 const SOURCE_LINE_RE = /^\s*(?:英|英語|原文|English|Source)\s*[：:]/i;
 // 対になる引用符
@@ -107,13 +123,17 @@ function japaneseRatio(text) {
   return jp / letters.length;
 }
 
-// 長すぎ判定の倍率と、日本語の割合の下限
+// 長すぎ・短すぎ判定の倍率と、日本語の割合の下限
 const MAX_LENGTH_RATIO = 2.5;
+const MIN_LENGTH_RATIO = 0.35;
+// 短すぎ判定をする段落訳の最小字数（短い段落訳では判定しない）
+const MIN_LENGTH_BASE = 20;
 const MIN_JAPANESE_RATIO = 0.3;
 
 /**
  * 内蔵LLMの出力を整える。
- * 戻り値 {ok, text, reason}  reason: ''（ok）| 'empty' | 'too-long' | 'not-japanese'
+ * 戻り値 {ok, text, reason}  reason: ''（ok）| 'empty' | 'too-long' | 'too-short' | 'not-japanese'
+ *   too-short: 段落訳が20字以上あるのに、その0.35倍未満の長さ（訳が途中で切れたとみなす）
  */
 export function cleanRefineOutput(raw, { src = '', ja = '' } = {}) {
   let t = typeof raw === 'string' ? raw.replace(/\r\n?/g, '\n') : '';
@@ -131,6 +151,10 @@ export function cleanRefineOutput(raw, { src = '', ja = '' } = {}) {
   // 段落訳の2.5倍を超えたら長すぎ。段落訳がないときは原文の字数を目安にする
   const base = oneLine(ja).length || oneLine(src).length;
   if (base && t.length > base * MAX_LENGTH_RATIO) return { ok: false, text: t, reason: 'too-long' };
+
+  // 段落訳に比べて極端に短ければ、途中で切れたとみなす（段落訳があるときだけ）
+  const jaLen = oneLine(ja).length;
+  if (jaLen >= MIN_LENGTH_BASE && t.length < jaLen * MIN_LENGTH_RATIO) return { ok: false, text: t, reason: 'too-short' };
 
   if (japaneseRatio(t) < MIN_JAPANESE_RATIO) return { ok: false, text: t, reason: 'not-japanese' };
 
