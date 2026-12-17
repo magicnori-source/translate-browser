@@ -11,6 +11,7 @@ import { createView } from './view.js';
 import { BUILTIN_RULES, compileRules, applyCorrections } from './corrections.js';
 import { parseUserDict, collectHints } from './user-dict.js';
 import { parseGlossaryCsv, mergeGlossary } from './glossary.js';
+import { encodeDictHash, decodeDictHash, DICT_HASH_PREFIX, MAX_DICT_CHARS } from './dict-link.js';
 
 const $ = id => document.getElementById(id);
 
@@ -613,6 +614,38 @@ $('userDictSave').onclick = () => {
   catch { toast('このブラウザには保存できませんでした。辞書は、ページを閉じるまでの間だけ使えます', 8000); return; }
   toast(running ? '保存しました。置き換えと訳語はすぐ反映されます。聞き取りのヒントは、いったん停止して開始し直すと反映されます' : '保存しました', running ? 8000 : 4000);
 };
+
+// 取り込み用リンク：辞書の中身を URL の # 以降に入れる（# 以降はサーバーに送られない）。
+// 別のPCでこのリンクを1回開くと、辞書がそのPCのブラウザに保存される。
+$('userDictLink').onclick = async () => {
+  const text = $('userDict').value;
+  if (!text.trim()) { toast('辞書が空です'); return; }
+  if (text.length > MAX_DICT_CHARS) { toast(`辞書が長すぎるため、リンクにできません（${MAX_DICT_CHARS}文字まで）`, 8000); return; }
+  const url = location.origin + location.pathname + encodeDictHash(text);
+  try { await navigator.clipboard.writeText(url); toast('取り込み用リンクをコピーしました。使いたいPCでこのリンクを開くと、辞書が入ります（社内の名前が入るので、送り先に気をつけてください）', 10000); }
+  catch { window.prompt('このリンクをコピーしてください', url); }
+};
+function importDictFromLink() {
+  const text = decodeDictHash(location.hash);
+  const isDictLink = location.hash.startsWith(DICT_HASH_PREFIX);
+  if (isDictLink) history.replaceState(null, '', location.pathname + location.search); // 辞書の中身を履歴やアドレス欄に残さない
+  if (text == null) {
+    if (isDictLink) toast('リンクが途中で切れているなどの理由で、辞書を取り込めませんでした。リンクを1行のまま開き直してください', 10000);
+    return;
+  }
+  if (text === userDictText) { toast('この辞書はすでに入っています'); return; }
+  const n = parseUserDict(text);
+  const msg = `リンクの辞書（置き換え ${n.rules.length}件・訳語 ${n.terms.length}件・聞き取りのヒント ${n.hints.length}件）を取り込みますか？`
+    + (userDictText.trim() ? '\n今の辞書は、この内容に置き換わります。' : '');
+  if (!window.confirm(msg)) { toast('取り込みませんでした。取り込むときは、リンクをもう一度開いてください'); return; }
+  applyUserDict(text);
+  $('userDict').value = userDictText;
+  showUserDictStatus();
+  try { localStorage.setItem(USER_DICT_KEY, userDictText); toast(running ? '辞書を取り込みました。次回からも使えます。聞き取りのヒントは、いったん停止して開始し直すと反映されます' : '辞書を取り込みました。次回からも使えます', 8000); }
+  catch { toast('辞書を取り込みましたが、このブラウザには保存できませんでした。ページを閉じるまでの間だけ使えます', 8000); }
+}
+importDictFromLink();
+window.addEventListener('hashchange', importDictFromLink); // ページを開いたままリンクを開いた場合も取り込む
 
 // テスト再生を選んだら、速さや英文を入れる欄が見えるように設定を開く
 $('source').addEventListener('change', () => { if ($('source').value === 'playback') $('settingsPanel').open = true; });
